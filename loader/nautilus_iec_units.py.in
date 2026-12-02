@@ -1,0 +1,49 @@
+"""nautilus-python shim that activates the nautilus-iec-units native module.
+
+Allows a root-free install: Nautilus only loads C extensions from the system
+extension directory, while nautilus-python also scans the user's data dir.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+from pathlib import Path
+
+_LOG = logging.getLogger("nautilus-iec-units")
+_DEFAULT_LIBRARY = Path("@MODULE_PATH@")
+_ENV_LIBRARY = "NAUTILUS_IEC_UNITS_LIB"
+
+# ctypes never unloads libraries; keep a reference for clarity.
+_library: ctypes.CDLL | None = None
+
+
+def library_path() -> Path:
+    override = os.environ.get(_ENV_LIBRARY)
+    return Path(override) if override else _DEFAULT_LIBRARY
+
+
+def activate() -> int:
+    """Return 1 if active, 0 if disabled by NAUTILUS_IEC_UNITS, -1 on error."""
+    global _library
+    path = library_path()
+    try:
+        library = ctypes.CDLL(str(path), mode=os.RTLD_NOW | os.RTLD_LOCAL)
+        entry = library.nautilus_iec_units_activate
+    except (OSError, AttributeError):
+        _LOG.exception("cannot load IEC units module from %s", path)
+        return -1
+
+    entry.argtypes = []
+    entry.restype = ctypes.c_int
+    result = int(entry())
+    if result < 0:
+        _LOG.error("IEC units module at %s failed to activate", path)
+    else:
+        _LOG.debug("IEC units module at %s activated: %d", path, result)
+    _library = library
+    return result
+
+
+ACTIVATION_RESULT = activate()

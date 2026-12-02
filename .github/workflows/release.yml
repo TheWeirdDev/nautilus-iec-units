@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-latest
+    # Nautilus >= 43 extension headers (libnautilus-extension-4) are only
+    # reliably current on Arch; the PKGBUILD targets it anyway.
+    container: archlinux:base-devel
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm --needed git github-cli jq meson nautilus python namcap
+
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches project version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          meson_version="$(meson introspect meson.build --projectinfo | jq -r .version)"
+          pkgbuild_version="$(bash -c 'source packaging/arch/PKGBUILD && echo "$pkgver"')"
+          echo "tag=$version meson=$meson_version pkgbuild=$pkgbuild_version"
+          if [[ "$version" != "$meson_version" || "$version" != "$pkgbuild_version" ]]; then
+            echo "::error::Tag $TAG does not match meson.build ($meson_version) and PKGBUILD ($pkgbuild_version)"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build package (runs the test suite in check())
+        shell: bash
+        run: |
+          set -euo pipefail
+          useradd --create-home builder
+          mkdir -p dist
+          chown -R builder: "$GITHUB_WORKSPACE"
+          su builder -c "cd packaging/arch && PKGDEST='$GITHUB_WORKSPACE/dist' PKGEXT='.pkg.tar.zst' makepkg --noconfirm --cleanbuild"
+
+      - name: Lint package
+        shell: bash
+        run: namcap dist/*.pkg.tar.zst
+
+      - name: Create source archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git archive --format=tar.gz --prefix="nautilus-iec-units-$VERSION/" \
+            -o "dist/nautilus-iec-units-$VERSION.tar.gz" "$TAG"
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* \
+            --verify-tag \
+            --title "nautilus-iec-units $VERSION" \
+            --generate-notes

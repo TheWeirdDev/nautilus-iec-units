@@ -1,0 +1,7 @@
+option(
+  'install_mode',
+  type: 'combo',
+  choices: ['system', 'user'],
+  value: 'system',
+  description: 'system: native Nautilus extension in the system extension dir; user: module under libdir plus a nautilus-python loader (no root needed)',
+)
